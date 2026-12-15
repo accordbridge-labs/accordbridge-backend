@@ -11,6 +11,10 @@ AccordBridge Backend powers the freelancer–client workspace. Built with NestJS
 
 ## Contents
 
+- [The problem](#the-problem)
+- [How it works](#how-it-works)
+- [Status](#status)
+- [Architecture](#architecture)
 - [Scope and boundaries](#scope-and-boundaries)
 - [Core Features](#core-features)
 - [Rules the design keeps](#the-rules-the-design-keeps)
@@ -25,6 +29,117 @@ AccordBridge Backend powers the freelancer–client workspace. Built with NestJS
 - [Before real value](#before-real-value)
 - [Documentation](#documentation)
 - [License](#license)
+
+## The problem
+
+Freelancers and clients can begin work with scope, milestones, changes, and
+acceptance decisions spread across messages and documents. It becomes hard to
+tell which terms both participants accepted, what work was delivered, and
+whether a payment actually settled.
+
+AccordBridge gives each project a shared workflow and a durable record of its
+terms and work history:
+
+| Problem | What the backend provides |
+| --- | --- |
+| The participants do not share one clear set of terms. | Private drafts, immutable published agreement versions, and acceptance records for each version. |
+| Scope changes can make earlier approvals unclear. | Each participant accepts a specific version; a new version starts with no acceptances. |
+| Delivery and review history is hard to keep together. | Participant-scoped delivery submissions, client decisions, revision history, and review deadlines. |
+| A successful API response can be mistaken for proof of payment. | Testnet transaction intents and chain reconciliation; Stellar state remains authoritative for whether funds moved. |
+
+The service manages workspace records and coordinates the optional testnet
+workflow. It does not hold participant wallet keys or determine settlement on
+its own.
+
+## How it works
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Client
+    actor Freelancer
+    participant UI as Frontend
+    participant API as AccordBridge API
+    participant DB as PostgreSQL
+    participant Wallet as Participant wallet
+    participant Chain as Stellar testnet
+
+    Client->>UI: Create project with freelancer account ID
+    UI->>API: Create project
+    API->>DB: Save fixed participant membership
+    Client->>API: Save draft and publish agreement version
+    API->>DB: Store immutable version
+    Client->>API: Accept this version
+    Freelancer->>API: Accept the same version
+    API->>DB: Store version-specific acceptances
+    Freelancer->>API: Submit delivery notes and HTTPS links
+    API->>DB: Store work submission
+    Client->>API: Approve or request revisions
+    API->>DB: Store review decision
+
+    opt Optional testnet escrow (first milestone only)
+        Client->>UI: Link a testnet wallet
+        UI->>API: Request wallet-ownership challenge
+        API-->>UI: Unsigned challenge XDR
+        UI->>Wallet: Sign challenge
+        Wallet-->>UI: Signed proof
+        UI->>API: Verify wallet proof
+        API->>DB: Save verified public address
+        Note over Client,Freelancer: Both participants link wallets and accept the current version
+        Client->>API: Prepare escrow for the current version
+        API->>DB: Freeze first-milestone terms and save intent
+        API-->>UI: Unsigned transaction XDR
+        UI->>Wallet: Review and sign transaction
+        Wallet-->>UI: Signed XDR
+        UI->>API: Submit signed XDR
+        API->>Chain: Submit transaction
+        Chain-->>API: Transaction result
+        API->>Chain: Read confirmed escrow state
+        Chain-->>API: Current on-chain state
+        API->>DB: Reconcile intent and verified snapshot
+    end
+```
+
+Creating a project requires the other participant's account ID, which they
+share out of band; the service does not provide email invitations or a user
+directory. Agreement acceptance and work approval are workflow records. Neither
+one proves that escrow was funded or that tokens were transferred. App-managed
+release preparation requires an approved latest submission, while the current
+testnet contract still allows a client-authorized direct release outside that
+app policy. See [testnet limits](docs/TESTNET.md).
+
+## Status
+
+| Area | Current status |
+| --- | --- |
+| Accounts, project access, agreements, and work review | Implemented in the development backend; participants have fixed project roles and participant-scoped records. |
+| Stellar integration | Experimental testnet workflow; participant wallets sign transactions, and the backend reconciles their state. Only the first milestone is supported. |
+| Hosted checks | Limited preflight covered sessions and agreement checks. Wallet signing and production operations were not verified. |
+| Mainnet or real-money payments | Not implemented. Testnet tokens have no monetary value; this service is not production-ready. |
+
+See [Verification status](#verification-status) for the available test and
+preflight evidence, and [Before real value](#before-real-value) for the work
+required before a production payment system.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    People[Client and freelancer] --> UI[Next.js frontend]
+    UI <--> Wallet[Participant wallets]
+    UI -->|same-origin /api requests| API[NestJS backend API]
+    API <--> DB[(PostgreSQL<br/>accounts, projects, agreements, work, intents)]
+    API <--> RPC[Soroban RPC<br/>Stellar testnet]
+    RPC <--> Escrow[Escrow contract]
+    RPC <--> Token[Valueless test token]
+```
+
+The frontend collects wallet signatures and sends signed transactions to the
+API. The backend stores workspace records, prepares unsigned transactions, and
+reconciles testnet state. PostgreSQL is the record for accounts and project
+workflow; Stellar is authoritative for whether tokens moved. The backend never
+stores participant private keys. See [Off-Chain State Model](#off-chain-state-model)
+for how those records relate to each other.
 
 ## Scope and boundaries
 
